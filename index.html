@@ -73,8 +73,14 @@ button{font:inherit;cursor:pointer}
 .check{width:26px;height:26px;border-radius:6px;border:2px solid var(--muted);background:transparent;color:var(--accent-ink);display:grid;place-items:center;padding:0;flex-shrink:0;margin-top:1px}
 .check[aria-checked="true"]{background:var(--ok);border-color:var(--ok)}
 .empty{padding:12px;border:1px dashed var(--line);border-radius:8px;color:var(--muted);font-size:14px}
-form.add{display:grid;grid-template-columns:1fr auto auto;gap:8px}
-@media (max-width:560px){form.add{grid-template-columns:1fr}}
+form.add{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center}
+@media (max-width:760px){form.add{grid-template-columns:1fr}}
+.urgchk{display:flex;align-items:center;gap:6px;font-size:15px;white-space:nowrap;color:var(--bad);font-weight:600}
+.urgchk input{width:20px;height:20px;accent-color:var(--bad)}
+.badge{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--bad);border:1px solid var(--bad);border-radius:999px;padding:0 8px}
+.btn.urg.on{background:var(--bad);border-color:var(--bad);color:#fff}
+.when{font-size:13px;color:var(--muted)}
+.areatag{font-size:13px;color:var(--muted)}
 input[type=text],select{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:40px;width:100%}
 select.mini{width:auto;min-height:30px;padding:2px 6px;font-size:13px}
 .note{font-size:13px;color:var(--muted);margin:8px 0 0}
@@ -102,9 +108,12 @@ form.radd{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:8px}
     <form class="add" id="add" autocomplete="off">
       <input type="text" id="text" aria-label="Text úkolu" placeholder="Co je potřeba udělat?">
       <select id="area" aria-label="Oblast"></select>
+      <label class="urgchk"><input type="checkbox" id="urgent"> Urgentní</label>
       <button class="btn primary" type="submit">Přidat</button>
     </form>
   </section>
+
+  <div id="urgent-box"></div>
 
   <div class="boards" id="boards"></div>
 
@@ -117,8 +126,15 @@ form.radd{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:8px}
     </form>
   </section>
 
+  <section class="card" aria-labelledby="hh">
+    <header style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:8px">
+      <h2 id="hh">Hotové úkoly</h2><span class="count" id="hcount"></span>
+    </header>
+    <div id="hist"></div>
+  </section>
+
   <div class="foot">
-    <button class="btn small ghost" data-act="cleardone" type="button">Smazat hotové</button>
+    <button class="btn small ghost" data-act="cleardone" type="button">Vymazat historii hotových</button>
   </div>
   <p class="note" id="storenote"></p>
 </div>
@@ -130,12 +146,13 @@ const AREAS=[
   {id:'jidelnicek',name:'Jídelníček',tier:1},
   {id:'tennisscout',name:'TennisScout',tier:2},
   {id:'omtc',name:'OMTennisCoaches',tier:2},
+  {id:'slavoj',name:'Slavoj Hloubětín',tier:2},
   {id:'aividea',name:'AI videa',tier:3},
   {id:'ostatni',name:'Ostatní',tier:4}
 ];
 const TIERS={
   1:{name:'Nejdůležitější',sub:'Škola, Trénování, Jídelníček'},
-  2:{name:'Důležité',sub:'TennisScout, OMTennisCoaches'},
+  2:{name:'Důležité',sub:'TennisScout, OMTennisCoaches, Slavoj Hloubětín'},
   3:{name:'Méně důležité',sub:'AI videa'},
   4:{name:'Nedůležité, ale musím',sub:'Vše ostatní'}
 };
@@ -158,12 +175,12 @@ function areaOf(id){return AREAS.find(a=>a.id===id)||AREAS[AREAS.length-1];}
 function aIdx(id){const i=AREAS.findIndex(a=>a.id===id);return i<0?AREAS.length:i;}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
-/* Úprava dat: chybějící pole a nový den (hotové úkoly z minulých dní zmizí). */
+/* Úprava dat: chybějící pole. Hotové úkoly zůstávají v historii (se jménem, datem přidání a dokončení). */
 function normalize(d){
   const out={date:(d&&d.date)||todayStr(),tasks:[],rutiny:[]};
   if(d&&Array.isArray(d.tasks)) out.tasks=d.tasks.filter(t=>t&&t.id&&typeof t.text==='string');
   if(d&&Array.isArray(d.rutiny)) out.rutiny=d.rutiny.filter(r=>r&&r.id&&typeof r.text==='string');
-  if(out.date!==todayStr()){out.tasks=out.tasks.filter(t=>!t.done);out.date=todayStr();}
+  out.date=todayStr();
   return out;
 }
 function loadLocal(){
@@ -274,13 +291,28 @@ function pushSoon(){
 
 /* ---------- Vykreslení ---------- */
 function openTasks(){return state.tasks.filter(t=>!t.done);}
-function sorted(list){return list.slice().sort((a,b)=>aIdx(a.area)-aIdx(b.area));}
+function byImportance(a,b){return (areaOf(a.area).tier-areaOf(b.area).tier)||(aIdx(a.area)-aIdx(b.area));}
+function sorted(list){return list.slice().sort(byImportance);}
 function nextTask(){
+  const urg=sorted(openTasks().filter(t=>t.urgent));
+  if(urg.length) return urg[0];
   for(let tier=1;tier<=4;tier++){
     const c=sorted(openTasks().filter(t=>areaOf(t.area).tier===tier));
     if(c.length) return c[0];
   }
   return null;
+}
+function pad2(n){return String(n).padStart(2,'0');}
+function fmtDate(ts){const d=new Date(ts);return d.getDate()+'. '+(d.getMonth()+1)+'. '+pad2(d.getHours())+':'+pad2(d.getMinutes());}
+function plural(n,a,b,c){return n===1?a:(n>=2&&n<=4?b:c);}
+function fmtDur(ms){
+  const m=Math.max(0,Math.round(ms/60000));
+  if(m<1) return 'méně než minutu';
+  if(m<60) return m+' min';
+  const h=Math.floor(m/60);
+  if(h<24){const mm=m%60;return h+' h'+(mm?' '+mm+' min':'');}
+  const d=Math.floor(h/24),hh=h%24;
+  return d+' '+plural(d,'den','dny','dní')+(hh?' '+hh+' h':'');
 }
 function checkBtn(act,id,on,label){
   return '<button class="check" type="button" role="checkbox" aria-checked="'+(on?'true':'false')+'" aria-label="'+esc(label)+'" data-act="'+act+'" data-id="'+id+'">'+
@@ -292,33 +324,54 @@ function renderNow(){
     el.innerHTML='<p class="lbl">Další krok</p><div class="txt">'+(state.tasks.length?'Všechno hotovo.':'Zatím žádné úkoly. Přidej je níže.')+'</div>';
     return;
   }
-  el.innerHTML='<p class="lbl">Další krok</p><div class="txt">'+esc(t.text)+'</div>'+
+  el.innerHTML='<p class="lbl">Další krok'+(t.urgent?' <span class="badge">Urgentní</span>':'')+'</p><div class="txt">'+esc(t.text)+'</div>'+
     '<button class="btn primary" type="button" data-act="toggle" data-id="'+t.id+'">Hotovo</button>';
+}
+function taskLi(t){
+  const opts=AREAS.map(a=>'<option value="'+a.id+'"'+(a.id===t.area?' selected':'')+'>'+esc(a.name)+'</option>').join('');
+  return '<li class="task">'+
+    checkBtn('toggle',t.id,false,'Hotovo: '+t.text)+
+    '<div class="body"><div class="txt">'+esc(t.text)+'</div><div class="meta">'+
+    '<select class="mini" data-change="area" data-id="'+t.id+'" aria-label="Oblast úkolu">'+opts+'</select>'+
+    '<button class="btn small ghost urg'+(t.urgent?' on':'')+'" type="button" aria-pressed="'+(t.urgent?'true':'false')+'" data-act="urgent" data-id="'+t.id+'">Urgentní</button>'+
+    (t.createdAt?'<span class="when">přidáno '+esc(fmtDate(t.createdAt))+'</span>':'')+
+    '</div></div>'+
+    '<button class="btn small ghost" type="button" data-act="del" data-id="'+t.id+'" aria-label="Smazat úkol">Smazat</button></li>';
+}
+function renderUrgent(){
+  const urg=sorted(openTasks().filter(t=>t.urgent));
+  document.getElementById('urgent-box').innerHTML=urg.length?
+    '<section class="card sec" style="--c:var(--bad)" aria-label="Urgentní"><header><h2>Urgentní</h2><span class="count">'+urg.length+' otevřeno</span></header>'+
+    '<p class="sub">Dělej dřív než cokoli jiného</p><ul class="list">'+urg.map(taskLi).join('')+'</ul></section>':'';
 }
 function renderBoards(){
   let h='';
   [1,2,3,4].forEach(tier=>{
-    const items=sorted(state.tasks.filter(t=>areaOf(t.area).tier===tier));
-    const open=items.filter(t=>!t.done), done=items.filter(t=>t.done);
+    const open=sorted(openTasks().filter(t=>!t.urgent&&areaOf(t.area).tier===tier));
     h+='<section class="card sec" style="--c:'+TCOL[tier]+'" aria-label="'+esc(TIERS[tier].name)+'">'+
-      '<header><h2>'+esc(TIERS[tier].name)+'</h2><span class="count">'+open.length+' otevřeno'+(done.length?' · '+done.length+' hotovo':'')+'</span></header>'+
+      '<header><h2>'+esc(TIERS[tier].name)+'</h2><span class="count">'+open.length+' otevřeno</span></header>'+
       '<p class="sub">'+esc(TIERS[tier].sub)+'</p>';
-    if(!items.length){h+='<div class="empty">Zatím prázdné.</div>';}
-    else{
-      h+='<ul class="list">';
-      open.concat(done).forEach(t=>{
-        const opts=AREAS.map(a=>'<option value="'+a.id+'"'+(a.id===t.area?' selected':'')+'>'+esc(a.name)+'</option>').join('');
-        h+='<li class="task'+(t.done?' done':'')+'">'+
-          checkBtn('toggle',t.id,t.done,'Hotovo: '+t.text)+
-          '<div class="body"><div class="txt">'+esc(t.text)+'</div><div class="meta">'+
-          '<select class="mini" data-change="area" data-id="'+t.id+'" aria-label="Oblast úkolu">'+opts+'</select></div></div>'+
-          '<button class="btn small ghost" type="button" data-act="del" data-id="'+t.id+'" aria-label="Smazat úkol">Smazat</button></li>';
-      });
-      h+='</ul>';
-    }
+    if(!open.length){h+='<div class="empty">Zatím prázdné.</div>';}
+    else{ h+='<ul class="list">'+open.map(taskLi).join('')+'</ul>'; }
     h+='</section>';
   });
   document.getElementById('boards').innerHTML=h;
+}
+function renderHist(){
+  const done=state.tasks.filter(t=>t.done).sort((a,b)=>(b.doneAt||0)-(a.doneAt||0));
+  document.getElementById('hcount').textContent=done.length?done.length+' celkem':'';
+  const el=document.getElementById('hist');
+  if(!done.length){el.innerHTML='<div class="empty">Zatím nic dokončeno. Hotové úkoly se ukážou tady.</div>';return;}
+  el.innerHTML='<ul class="list">'+done.slice(0,50).map(t=>{
+    const parts=[];
+    if(t.createdAt) parts.push('přidáno '+fmtDate(t.createdAt));
+    if(t.doneAt) parts.push('hotovo '+fmtDate(t.doneAt));
+    if(t.createdAt&&t.doneAt) parts.push('trvalo '+fmtDur(t.doneAt-t.createdAt));
+    return '<li class="task done">'+checkBtn('toggle',t.id,true,'Vrátit mezi otevřené: '+t.text)+
+      '<div class="body"><div class="txt">'+esc(t.text)+'</div><div class="meta"><span class="areatag">'+esc(areaOf(t.area).name)+'</span>'+
+      (parts.length?'<span class="when">'+esc(parts.join(' · '))+'</span>':'<span class="when">datum neznámé</span>')+'</div></div>'+
+      '<button class="btn small ghost" type="button" data-act="del" data-id="'+t.id+'" aria-label="Smazat úkol">Smazat</button></li>';
+  }).join('')+'</ul>'+(done.length>50?'<p class="note">Zobrazeno 50 nejnovějších.</p>':'');
 }
 function renderRut(){
   const td=todayStr();
@@ -331,7 +384,7 @@ function renderRut(){
 }
 function render(){
   document.getElementById('date').textContent=new Date().toLocaleDateString('cs-CZ',{weekday:'long',day:'numeric',month:'long'});
-  renderNow();renderBoards();renderRut();
+  renderNow();renderUrgent();renderBoards();renderHist();renderRut();
 }
 function commit(){render();saveLocal();pushSoon();}
 
@@ -340,7 +393,8 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]'); if(!b) return;
   const act=b.dataset.act, id=b.dataset.id;
   const t=state.tasks.find(x=>x.id===id);
-  if(act==='toggle'&&t){t.done=!t.done;commit();}
+  if(act==='toggle'&&t){t.done=!t.done;if(t.done){t.doneAt=Date.now();}else{delete t.doneAt;}commit();}
+  else if(act==='urgent'&&t){t.urgent=!t.urgent;commit();}
   else if(act==='del'){state.tasks=state.tasks.filter(x=>x.id!==id);commit();}
   else if(act==='rtoggle'){const r=state.rutiny.find(x=>x.id===id);if(r){r.doneDate=(r.doneDate===todayStr())?'':todayStr();commit();}}
   else if(act==='rdel'){state.rutiny=state.rutiny.filter(x=>x.id!==id);commit();}
@@ -369,8 +423,9 @@ document.getElementById('add').addEventListener('submit',e=>{
   e.preventDefault();
   const inp=document.getElementById('text'), v=inp.value.trim();
   if(!v){inp.focus();return;}
-  state.tasks.push({id:uid(),area:document.getElementById('area').value,text:v,done:false});
-  inp.value='';inp.focus();commit();
+  const u=document.getElementById('urgent');
+  state.tasks.push({id:uid(),area:document.getElementById('area').value,text:v,done:false,urgent:u.checked,createdAt:Date.now()});
+  inp.value='';u.checked=false;inp.focus();commit();
 });
 document.getElementById('radd').addEventListener('submit',e=>{
   e.preventDefault();
